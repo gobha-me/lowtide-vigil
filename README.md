@@ -4,9 +4,12 @@ Once a year the sea uncovers the drowned abbey of St. Maren for a single
 night. The Saint below is weeping. As the last bell-keeper, carry the vigil
 lantern down before dawn brings the water back. The town waits with candles.
 
-Godot **4.7.2**, GDScript, Linux first. Open `project.godot` at the repository
-root, or run `godot4 --path .`. The Milestone 1 slice covers **The Overgrown
-Nave**: four rooms chosen by reward signs, then **The Drowned Tolling** and
+Godot **4.7.2**, GDScript, Linux first. To play the Linux release, keep
+`lowtide-vigil.x86_64` and `lowtide-vigil.pck` together, then launch the
+executable (or run `./lowtide-vigil.x86_64` from its directory). No editor is
+needed. For development, open `project.godot` at the repository root, or run
+`godot --path .`. The Milestone 1 slice covers **The Overgrown Nave**:
+four rooms chosen by reward signs, then **The Drowned Tolling** and
 a Level 1 victory or defeat. It includes six Kindles, a Font, the
 Candlewright's shop, embers, and a second boss phase. It has no project tests;
 GUT v9.6.1 is bundled and ready for the separate testing work.
@@ -15,7 +18,10 @@ Move with WASD or the left stick. Fire with the mouse (hold left button),
 arrow keys or right stick. Dash with Space, Shift, right mouse, controller
 A or RB; dashing grants invulnerability. Pause with Esc, P or Start.
 Use mouse, arrows/Enter or controller D-pad/A for menus. Walk into a signed
-door after clearing a room. Your flames are health and light: the lantern
+door after clearing a room. F11 toggles fullscreen; the game starts windowed.
+The title offers Start, Controls and Quit. Pause to Resume, Restart or return
+to the title. After victory or defeat, Return to Shore lets you begin again
+without relaunching. Your flames are health and light: the lantern
 radius scales by `0.5 + 0.5 * hp / maxhp`.
 
 The full browser reference remains at [web/lowtide-vigil.html](web/lowtide-vigil.html).
@@ -27,21 +33,25 @@ touch controls, remaining levels, and the full upgrade pool are future
 native work. Shore windows and starting-lantern unlocks are planned in the
 [DRAFT story hook](docs/story-hook.md); they are not awarded for slice wins.
 
-Local verification (use `godot` instead of `godot4` if that is your binary):
+Local verification:
 
 ```sh
-godot4 --headless --path . --import
+heavy-run godot --headless --path . --import
 gdlint scripts
 gdformat --check scripts
 bash tools/term-gate.sh
 gitleaks git --redact --no-banner .
 mkdir -p build/linux
-heavy-run godot4 --headless --path . --export-release "Linux/X11"
+heavy-run godot --headless --path . --export-release "Linux/X11"
+bash tools/export-smoke.sh
 ```
 
 The export produces `build/linux/lowtide-vigil.x86_64` and its `.pck`; ship
-both together. Install the matching export templates first. `heavy-run` is
-the shared build host's serialization wrapper; on an unshared workstation,
+both together. Use the installed matching 4.7.2.stable export templates.
+The smoke check runs the exported binary headlessly, checks ordinary boot,
+then activates the title, controls, start, pause, restart, shore and quit flow
+with `-- --smoke`. It keeps its logs under `$M2_SCRATCH` or `$TMPDIR`.
+`heavy-run` is the shared build host's serialization wrapper; on an unshared workstation,
 run the Godot command directly. Vendored addon sources retain upstream
 formatting and licences and are excluded from gdtoolkit style checks.
 CI has one `ci` job and checks both downloads against pinned checksums.
