@@ -1,6 +1,7 @@
 extends Node2D
 ## Level 1: a bounded descent that keeps all combat and reward decisions local.
 
+const MAX_PIERCE_STACKS := 3
 const KINDLES := [
 	{"name": "Wick", "description": "+35% fire bolt damage.", "effect": "damage"},
 	{"name": "Twin Wick", "description": "Fire a pair of diverging bolts.", "effect": "twin"},
@@ -12,6 +13,7 @@ const KINDLES := [
 	},
 	{"name": "Light Step", "description": "Dash recovers 25% sooner.", "effect": "dash"},
 	{"name": "Phoenix Ash", "description": "Relight three missing flames.", "effect": "heal"},
+	{"name": "Needlefire", "description": "Bolts pass through one more enemy.", "effect": "pierce"},
 ]
 const ROOM_REWARDS := [
 	["KINDLE", "EMBERS", "ORDEAL"],
@@ -35,6 +37,7 @@ var kills := 0
 var room_time := 0.0
 var banner_time := 0.0
 var upgrades: Array[String] = []
+var pierce_stacks := 0
 var offered: Array = []
 var shop_bought := false
 
@@ -109,6 +112,7 @@ func _input(event: InputEvent) -> void:
 
 func _show_title() -> void:
 	state = "title"
+	pierce_stacks = 0
 	_clear_room()
 	keeper.hide()
 	veil.hide()
@@ -172,6 +176,7 @@ func _start_run() -> void:
 	offered.clear()
 	shop_bought = false
 	upgrades.clear()
+	pierce_stacks = 0
 	state = "play"
 	room_time = 0.0
 	ui.close_panel()
@@ -290,7 +295,7 @@ func _open_doors() -> void:
 func _show_kindles() -> void:
 	ui.update_hud(keeper, embers, room, upgrades)
 	state = "reward"
-	offered = KINDLES.duplicate()
+	offered = KINDLES.filter(_can_take_kindle)
 	offered.shuffle()
 	offered.resize(3)
 	ui.show_panel("CHOOSE A KINDLE", "One light, one choice. Carry it deeper.")
@@ -303,7 +308,13 @@ func _take_kindle(kindle: Dictionary) -> void:
 	_open_doors()
 
 
+func _can_take_kindle(kindle: Dictionary) -> bool:
+	return kindle.effect != "pierce" or pierce_stacks < MAX_PIERCE_STACKS
+
+
 func _apply_kindle(kindle: Dictionary, power: float = 1.0) -> void:
+	if not _can_take_kindle(kindle):
+		return
 	upgrades.append(kindle.name)
 	match kindle.effect:
 		"damage":
@@ -321,12 +332,14 @@ func _apply_kindle(kindle: Dictionary, power: float = 1.0) -> void:
 			keeper.max_dash_cooldown *= 1.0 - 0.25 * power
 		"heal":
 			keeper.hp = mini(keeper.max_hp, keeper.hp + 3)
+		"pierce":
+			pierce_stacks += 1
 
 
 func _show_shop() -> void:
 	state = "shop"
 	shop_bought = false
-	offered = KINDLES.duplicate()
+	offered = KINDLES.filter(_can_take_kindle)
 	offered.shuffle()
 	_refresh_shop()
 
@@ -349,7 +362,7 @@ func _refresh_shop() -> void:
 
 
 func _buy_kindle(kindle: Dictionary) -> void:
-	if embers < 18 or shop_bought:
+	if embers < 18 or shop_bought or not _can_take_kindle(kindle):
 		return
 	embers -= 18
 	shop_bought = true
@@ -382,6 +395,7 @@ func _make_bolt(
 	bolt.speed = speed
 	bolt.hostile = hostile
 	bolt.damage = damage
+	bolt.pierce = 0 if hostile else pierce_stacks
 	bolt.z_index = 3
 	bolts.append(bolt)
 	add_child(bolt)
@@ -400,10 +414,16 @@ func _step_bolts(delta: float) -> void:
 					bolt.spent = true
 			else:
 				for foe: VigilFoe in foes.duplicate():
+					var foe_id := foe.get_instance_id()
+					if foe.dead or foe_id in bolt.hit_foe_ids:
+						continue
 					if _bolt_near(foe.position, previous, bolt.position, foe.radius + 5):
+						bolt.hit_foe_ids.append(foe_id)
 						foe.take_hit(bolt.damage)
-						bolt.spent = true
-						break
+						if bolt.spent or bolt.pierce == 0 or state != "play":
+							bolt.spent = true
+							break
+						bolt.pierce -= 1
 		# Room-clear callbacks can already have removed and queued this bolt.
 		if bolt.spent and bolts.has(bolt):
 			bolts.erase(bolt)
