@@ -27,6 +27,13 @@ func _door_rewards(vigil: Node2D) -> Array:
 	return rewards
 
 
+func _clear_reward_room(vigil: Node2D, room_reward: String) -> void:
+	vigil._enter_room(room_reward)
+	for foe: VigilFoe in vigil.foes.duplicate():
+		foe.take_hit(foe.hp)
+	assert_eq(vigil.state, "reward", room_reward)
+
+
 func test_start_run_resets_keeper_and_offers_first_doors() -> void:
 	var vigil := _make_vigil()
 	assert_eq(vigil.keeper.hp, 5)
@@ -79,6 +86,24 @@ func test_twin_wick_damage_scales_with_ordeal_power() -> void:
 	assert_almost_eq(vigil.keeper.damage, 3.09375, 0.0001, "repeat ORDEAL Twin Wick")
 
 
+func test_twin_wick_uses_current_room_power_across_pickups() -> void:
+	var vigil := _make_vigil()
+	var twin := _kindle(vigil, "Twin Wick")
+	vigil.keeper.damage = 2.0
+	# Call the selection callback directly because the room offers are shuffled.
+	_clear_reward_room(vigil, "ORDEAL")
+	vigil._take_kindle(twin)
+	assert_almost_eq(vigil.keeper.damage, 2.25, 0.0001, "first ORDEAL pickup")
+
+	_clear_reward_room(vigil, "KINDLE")
+	vigil._take_kindle(twin)
+	assert_almost_eq(vigil.keeper.damage, 2.8125, 0.0001, "ordinary repeat after ORDEAL")
+
+	_clear_reward_room(vigil, "ORDEAL")
+	vigil._take_kindle(twin)
+	assert_almost_eq(vigil.keeper.damage, 3.8671875, 0.0001, "ORDEAL repeat after ordinary")
+
+
 func test_spare_wick_flames_scale_with_ordeal_power() -> void:
 	var vigil := _make_vigil()
 	vigil.keeper.hp = 1
@@ -93,15 +118,28 @@ func test_spare_wick_reward_uses_room_power() -> void:
 	var expected_flames := {"KINDLE": 6, "ORDEAL": 7}
 	for room_reward: String in expected_flames:
 		vigil._start_run()
-		vigil._enter_room(room_reward)
-		for foe: VigilFoe in vigil.foes.duplicate():
-			foe.take_hit(foe.hp)
-		assert_eq(vigil.state, "reward", room_reward)
+		_clear_reward_room(vigil, room_reward)
 		assert_eq(vigil.keeper.hp, 5, room_reward)
 		# Use the selection callback directly because the offered Kindles are shuffled.
 		vigil._take_kindle(spare)
 		assert_eq(vigil.keeper.hp, expected_flames[room_reward], room_reward)
 		assert_eq(vigil.keeper.max_hp, expected_flames[room_reward], room_reward)
+
+
+func test_shop_spare_wick_adds_one_flame_after_ordeal() -> void:
+	var vigil := _make_vigil()
+	var spare := _kindle(vigil, "Spare Wick")
+	vigil.keeper.hp = 2
+	_clear_reward_room(vigil, "ORDEAL")
+	vigil._take_kindle(spare)
+	assert_eq(vigil.keeper.hp, 4)
+	assert_eq(vigil.keeper.max_hp, 7)
+
+	vigil._enter_room("SHOP")
+	vigil.embers = 18
+	vigil._buy_kindle(spare)
+	assert_eq(vigil.keeper.hp, 5)
+	assert_eq(vigil.keeper.max_hp, 8)
 
 
 func test_phoenix_ash_healing_scales_with_ordeal_power() -> void:
@@ -155,6 +193,31 @@ func test_shop_kindle_costs_18_and_sells_once() -> void:
 	assert_eq(vigil.embers, 22)
 	assert_true(vigil.shop_bought)
 	assert_almost_eq(vigil.keeper.damage, 1.35, 0.0001)
+
+
+func test_shop_phoenix_ash_requires_18_embers_and_heals_at_ordinary_power() -> void:
+	var vigil := _make_vigil()
+	var ash := _kindle(vigil, "Phoenix Ash")
+	vigil.keeper.max_hp = 12
+	vigil.keeper.hp = 1
+	_clear_reward_room(vigil, "ORDEAL")
+	vigil._take_kindle(ash)
+	assert_eq(vigil.keeper.hp, 6, "ORDEAL heals five flames")
+
+	vigil._enter_room("SHOP")
+	assert_eq(vigil.state, "shop")
+	vigil.embers = 17
+	vigil._buy_kindle(ash)
+	assert_eq(vigil.keeper.hp, 6, "shop refuses a purchase one ember short")
+	assert_eq(vigil.embers, 17)
+	assert_false(vigil.shop_bought)
+
+	vigil.embers = 18
+	vigil._buy_kindle(ash)
+	assert_eq(vigil.keeper.hp, 9, "shop heals three flames after ORDEAL")
+	assert_eq(vigil.keeper.max_hp, 12)
+	assert_eq(vigil.embers, 0)
+	assert_true(vigil.shop_bought)
 
 
 func test_mend_refused_at_full_flames() -> void:
