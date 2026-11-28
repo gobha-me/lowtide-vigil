@@ -62,6 +62,69 @@ func test_wick_damage_scales_with_ordeal_power() -> void:
 	assert_almost_eq(vigil.keeper.damage, 1.525, 0.0001)
 
 
+func test_twin_wick_damage_scales_with_ordeal_power() -> void:
+	var vigil := _make_vigil()
+	var twin := _kindle(vigil, "Twin Wick")
+	vigil.keeper.damage = 2.0
+	vigil._apply_kindle(twin, 1.0)
+	assert_true(vigil.keeper.twin_wick)
+	assert_almost_eq(vigil.keeper.damage, 2.0, 0.0001, "first ordinary Twin Wick")
+
+	vigil._start_run()
+	vigil.keeper.damage = 2.0
+	vigil._apply_kindle(twin, 1.5)
+	assert_true(vigil.keeper.twin_wick)
+	assert_almost_eq(vigil.keeper.damage, 2.25, 0.0001, "first ORDEAL Twin Wick")
+	vigil._apply_kindle(twin, 1.5)
+	assert_almost_eq(vigil.keeper.damage, 3.09375, 0.0001, "repeat ORDEAL Twin Wick")
+
+
+func test_spare_wick_flames_scale_with_ordeal_power() -> void:
+	var vigil := _make_vigil()
+	vigil.keeper.hp = 1
+	vigil._apply_kindle(_kindle(vigil, "Spare Wick"), 1.5)
+	assert_eq(vigil.keeper.hp, 3)
+	assert_eq(vigil.keeper.max_hp, 7)
+
+
+func test_spare_wick_reward_uses_room_power() -> void:
+	var vigil := _make_vigil()
+	var spare := _kindle(vigil, "Spare Wick")
+	var expected_flames := {"KINDLE": 6, "ORDEAL": 7}
+	for room_reward: String in expected_flames:
+		vigil._start_run()
+		vigil._enter_room(room_reward)
+		for foe: VigilFoe in vigil.foes.duplicate():
+			foe.take_hit(foe.hp)
+		assert_eq(vigil.state, "reward", room_reward)
+		assert_eq(vigil.keeper.hp, 5, room_reward)
+		# Use the selection callback directly because the offered Kindles are shuffled.
+		vigil._take_kindle(spare)
+		assert_eq(vigil.keeper.hp, expected_flames[room_reward], room_reward)
+		assert_eq(vigil.keeper.max_hp, expected_flames[room_reward], room_reward)
+
+
+func test_phoenix_ash_healing_scales_with_ordeal_power() -> void:
+	var vigil := _make_vigil()
+	vigil.keeper.max_hp = 12
+	vigil.keeper.hp = 1
+	vigil._apply_kindle(_kindle(vigil, "Phoenix Ash"), 1.5)
+	assert_eq(vigil.keeper.hp, 6)
+	assert_eq(vigil.keeper.max_hp, 12)
+
+
+func test_ordeal_phoenix_ash_caps_at_max_flames() -> void:
+	var vigil := _make_vigil()
+	var ash := _kindle(vigil, "Phoenix Ash")
+	vigil.keeper.hp = 1
+	vigil._apply_kindle(ash, 1.5)
+	assert_eq(vigil.keeper.hp, 5, "four missing flames")
+	assert_eq(vigil.keeper.max_hp, 5)
+	vigil._apply_kindle(ash, 1.5)
+	assert_eq(vigil.keeper.hp, 5, "no missing flames")
+	assert_eq(vigil.keeper.max_hp, 5)
+
+
 func test_bellows_fire_interval_floors_at_0_08() -> void:
 	var vigil := _make_vigil()
 	var lowest: float = vigil.keeper.fire_interval
