@@ -59,7 +59,7 @@ func _signatures(action: String) -> Array[String]:
 	var signatures: Array[String] = []
 	for event: InputEvent in InputMap.action_get_events(action):
 		if event is InputEventKey:
-			var modifiers := event.get_modifiers_mask()
+			var modifiers: int = event.get_modifiers_mask()
 			signatures.append("key:%d:%d:%d" % [event.physical_keycode, event.keycode, modifiers])
 		elif event is InputEventJoypadMotion:
 			signatures.append("axis:%d:%.1f:%d" % [event.axis, event.axis_value, event.device])
