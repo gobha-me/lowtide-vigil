@@ -1,25 +1,31 @@
 extends GutTest
 ## The single-call native keyboard, mouse, and controller action contract.
 
+# Key and mouse signatures end with the modifier mask. Controller signatures end with device ID.
 const BINDINGS := {
-	"move_left": ["key:%d:0" % KEY_A, "axis:%d:-1.0" % JOY_AXIS_LEFT_X],
-	"move_right": ["key:%d:0" % KEY_D, "axis:%d:1.0" % JOY_AXIS_LEFT_X],
-	"move_up": ["key:%d:0" % KEY_W, "axis:%d:-1.0" % JOY_AXIS_LEFT_Y],
-	"move_down": ["key:%d:0" % KEY_S, "axis:%d:1.0" % JOY_AXIS_LEFT_Y],
-	"aim_left": ["key:%d:0" % KEY_LEFT, "axis:%d:-1.0" % JOY_AXIS_RIGHT_X],
-	"aim_right": ["key:%d:0" % KEY_RIGHT, "axis:%d:1.0" % JOY_AXIS_RIGHT_X],
-	"aim_up": ["key:%d:0" % KEY_UP, "axis:%d:-1.0" % JOY_AXIS_RIGHT_Y],
-	"aim_down": ["key:%d:0" % KEY_DOWN, "axis:%d:1.0" % JOY_AXIS_RIGHT_Y],
+	"move_left": ["key:%d:0:0" % KEY_A, "axis:%d:-1.0:0" % JOY_AXIS_LEFT_X],
+	"move_right": ["key:%d:0:0" % KEY_D, "axis:%d:1.0:0" % JOY_AXIS_LEFT_X],
+	"move_up": ["key:%d:0:0" % KEY_W, "axis:%d:-1.0:0" % JOY_AXIS_LEFT_Y],
+	"move_down": ["key:%d:0:0" % KEY_S, "axis:%d:1.0:0" % JOY_AXIS_LEFT_Y],
+	"aim_left": ["key:%d:0:0" % KEY_LEFT, "axis:%d:-1.0:0" % JOY_AXIS_RIGHT_X],
+	"aim_right": ["key:%d:0:0" % KEY_RIGHT, "axis:%d:1.0:0" % JOY_AXIS_RIGHT_X],
+	"aim_up": ["key:%d:0:0" % KEY_UP, "axis:%d:-1.0:0" % JOY_AXIS_RIGHT_Y],
+	"aim_down": ["key:%d:0:0" % KEY_DOWN, "axis:%d:1.0:0" % JOY_AXIS_RIGHT_Y],
 	"dash":
 	[
-		"key:%d:0" % KEY_SPACE,
-		"key:%d:0" % KEY_SHIFT,
-		"button:%d" % JOY_BUTTON_A,
-		"button:%d" % JOY_BUTTON_RIGHT_SHOULDER,
-		"mouse:%d" % MOUSE_BUTTON_RIGHT,
+		"key:%d:0:0" % KEY_SPACE,
+		"key:%d:0:0" % KEY_SHIFT,
+		"button:%d:0" % JOY_BUTTON_A,
+		"button:%d:0" % JOY_BUTTON_RIGHT_SHOULDER,
+		"mouse:%d:0" % MOUSE_BUTTON_RIGHT,
 	],
-	"pause_run": ["key:%d:0" % KEY_ESCAPE, "key:%d:0" % KEY_P, "button:%d" % JOY_BUTTON_START],
-	"toggle_fullscreen": ["key:%d:0" % KEY_F11],
+	"pause_run":
+	[
+		"key:%d:0:0" % KEY_ESCAPE,
+		"key:%d:0:0" % KEY_P,
+		"button:%d:0" % JOY_BUTTON_START,
+	],
+	"toggle_fullscreen": ["key:%d:0:0" % KEY_F11],
 }
 
 var _saved_actions: Dictionary = {}
@@ -53,13 +59,14 @@ func _signatures(action: String) -> Array[String]:
 	var signatures: Array[String] = []
 	for event: InputEvent in InputMap.action_get_events(action):
 		if event is InputEventKey:
-			signatures.append("key:%d:%d" % [event.physical_keycode, event.keycode])
+			var modifiers := event.get_modifiers_mask()
+			signatures.append("key:%d:%d:%d" % [event.physical_keycode, event.keycode, modifiers])
 		elif event is InputEventJoypadMotion:
-			signatures.append("axis:%d:%.1f" % [event.axis, event.axis_value])
+			signatures.append("axis:%d:%.1f:%d" % [event.axis, event.axis_value, event.device])
 		elif event is InputEventJoypadButton:
-			signatures.append("button:%d" % event.button_index)
+			signatures.append("button:%d:%d" % [event.button_index, event.device])
 		elif event is InputEventMouseButton:
-			signatures.append("mouse:%d" % event.button_index)
+			signatures.append("mouse:%d:%d" % [event.button_index, event.get_modifiers_mask()])
 		else:
 			signatures.append("unexpected:" + event.get_class())
 	signatures.sort()
