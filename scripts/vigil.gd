@@ -321,7 +321,10 @@ func _apply_kindle(kindle: Dictionary, power: float = 1.0) -> void:
 		"dash":
 			keeper.max_dash_cooldown *= 1.0 - 0.25 * power
 		"heal":
-			keeper.hp = mini(keeper.max_hp, keeper.hp + ceili(3.0 * power))
+			# The vigil-heal-cap mutation targets the shared cap on the base heal.
+			var bonus_flames := ceili(3.0 * power) - 3
+			keeper.hp += bonus_flames
+			keeper.hp = mini(keeper.max_hp, keeper.hp + 3)
 
 
 func _show_shop() -> void:
