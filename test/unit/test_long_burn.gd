@@ -180,6 +180,32 @@ func test_long_burn_keeps_existing_arena_exit_rule() -> void:
 	assert_eq(game.bolts.size(), 0)
 
 
+func test_ordeal_long_burn_only_hits_inside_the_arena_on_exit(
+	shot = use_parameters(
+		[
+			{"origin": Vector2(1198.2, 442), "direction": Vector2(0.6, -0.8), "damage": 1.0},
+			{"origin": Vector2(1208, 454), "direction": Vector2(0.28, -0.96), "damage": 0.0},
+		]
+	)
+) -> void:
+	var game := _begin()
+	if not _long(game, 1.5):
+		return
+	game._spawn_foe("boss", Vector2(1180, 400))
+	var boss: VigilFoe = game.foes.back()
+	var starting_hp := boss.hp
+	game._fire_bolt(shot.origin, shot.direction)
+	var bolt: VigilBolt = game.bolts.back()
+
+	# The second path reaches the hit radius only after crossing the right wall.
+	game._step_bolts(1.0 / 30.0)
+
+	assert_eq(boss.hp, starting_hp - shot.damage)
+	assert_true(bolt.spent)
+	assert_true(bolt.is_queued_for_deletion())
+	assert_eq(game.bolts.size(), 0)
+
+
 func test_new_rewards_do_not_change_existing_or_partly_aged_bolts() -> void:
 	var game := _begin()
 	var baseline := _shoot(game)
