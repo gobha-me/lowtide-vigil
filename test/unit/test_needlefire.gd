@@ -40,6 +40,21 @@ func _fire(game: Node2D, point: Vector2) -> VigilBolt:
 	return game.bolts.back()
 
 
+func test_friendly_bolt_without_needlefire_spends_on_its_first_hit() -> void:
+	var game := _game()
+	var first := _root(game, Vector2(400, 400))
+	var second := _root(game, Vector2(500, 400))
+	var bolt := _fire(game, Vector2(390, 400))
+
+	assert_eq(bolt.pierce, 0)
+	game._step_bolts(0.2)
+
+	assert_eq(first.hp, 2.0)
+	assert_eq(second.hp, 3.0, "a zero-stack bolt spends before the next foe")
+	assert_true(bolt.spent)
+	assert_false(game.bolts.has(bolt))
+
+
 func test_one_stack_skips_a_previously_hit_foe_and_spends_on_the_next_distinct_foe() -> void:
 	var game := _game()
 	_apply_stacks(game, 1)
