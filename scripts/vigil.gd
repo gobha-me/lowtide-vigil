@@ -1,6 +1,7 @@
 extends Node2D
 ## Level 1: a bounded descent that keeps all combat and reward decisions local.
 
+const MAX_PIERCE_STACKS := 3
 const KINDLES := [
 	{"name": "Wick", "description": "+35% fire bolt damage.", "effect": "damage"},
 	{"name": "Twin Wick", "description": "Fire a pair of diverging bolts.", "effect": "twin"},
@@ -12,6 +13,7 @@ const KINDLES := [
 	},
 	{"name": "Light Step", "description": "Dash recovers 25% sooner.", "effect": "dash"},
 	{"name": "Phoenix Ash", "description": "Relight three missing flames.", "effect": "heal"},
+	{"name": "Needlefire", "description": "Bolts pass through one more enemy.", "effect": "pierce"},
 ]
 const ROOM_REWARDS := [
 	["KINDLE", "EMBERS", "ORDEAL"],
@@ -35,6 +37,7 @@ var kills := 0
 var room_time := 0.0
 var banner_time := 0.0
 var upgrades: Array[String] = []
+var pierce_stacks := 0
 var offered: Array = []
 var shop_bought := false
 
@@ -109,6 +112,7 @@ func _input(event: InputEvent) -> void:
 
 func _show_title() -> void:
 	state = "title"
+	pierce_stacks = 0
 	_clear_room()
 	keeper.hide()
 	veil.hide()
@@ -172,6 +176,7 @@ func _start_run() -> void:
 	offered.clear()
 	shop_bought = false
 	upgrades.clear()
+	pierce_stacks = 0
 	state = "play"
 	room_time = 0.0
 	ui.close_panel()
@@ -290,7 +295,7 @@ func _open_doors() -> void:
 func _show_kindles() -> void:
 	ui.update_hud(keeper, embers, room, upgrades)
 	state = "reward"
-	offered = KINDLES.duplicate()
+	offered = KINDLES.filter(_can_take_kindle)
 	offered.shuffle()
 	offered.resize(3)
 	ui.show_panel("CHOOSE A KINDLE", "One light, one choice. Carry it deeper.")
@@ -303,7 +308,13 @@ func _take_kindle(kindle: Dictionary) -> void:
 	_open_doors()
 
 
+func _can_take_kindle(kindle: Dictionary) -> bool:
+	return kindle.effect != "pierce" or pierce_stacks < MAX_PIERCE_STACKS
+
+
 func _apply_kindle(kindle: Dictionary, power: float = 1.0) -> void:
+	if not _can_take_kindle(kindle):
+		return
 	upgrades.append(kindle.name)
 	match kindle.effect:
 		"damage":
@@ -325,12 +336,14 @@ func _apply_kindle(kindle: Dictionary, power: float = 1.0) -> void:
 			var bonus_flames := ceili(3.0 * power) - 3
 			keeper.hp += bonus_flames
 			keeper.hp = mini(keeper.max_hp, keeper.hp + 3)
+		"pierce":
+			pierce_stacks += 1
 
 
 func _show_shop() -> void:
 	state = "shop"
 	shop_bought = false
-	offered = KINDLES.duplicate()
+	offered = KINDLES.filter(_can_take_kindle)
 	offered.shuffle()
 	_refresh_shop()
 
@@ -354,6 +367,8 @@ func _refresh_shop() -> void:
 
 func _buy_kindle(kindle: Dictionary) -> void:
 	if embers < 18 or shop_bought:
+		return
+	if not _can_take_kindle(kindle):
 		return
 	embers -= 18
 	shop_bought = true
@@ -386,6 +401,7 @@ func _make_bolt(
 	bolt.speed = speed
 	bolt.hostile = hostile
 	bolt.damage = damage
+	bolt.pierce = 0 if hostile else pierce_stacks
 	bolt.z_index = 3
 	bolts.append(bolt)
 	add_child(bolt)
@@ -403,11 +419,37 @@ func _step_bolts(delta: float) -> void:
 					keeper.hurt()
 					bolt.spent = true
 			else:
+				var contacts: Array[Dictionary] = []
 				for foe: VigilFoe in foes.duplicate():
+					var foe_id := foe.get_instance_id()
+					if foe.dead or foe_id in bolt.hit_foe_ids:
+						continue
 					if _bolt_near(foe.position, previous, bolt.position, foe.radius + 5):
-						foe.take_hit(bolt.damage)
+						contacts.append(
+							{
+								"foe": foe,
+								"distance": _bolt_contact_distance(
+									foe.position, previous, bolt.position, foe.radius + 5
+								)
+							}
+						)
+				contacts.sort_custom(
+					func(a: Dictionary, b: Dictionary) -> bool:
+						return float(a.distance) < float(b.distance)
+				)
+				for contact: Dictionary in contacts:
+					var foe: VigilFoe = contact.foe
+					if foe.dead:
+						continue
+					var foe_id := foe.get_instance_id()
+					if foe_id in bolt.hit_foe_ids:
+						continue
+					bolt.hit_foe_ids.append(foe_id)
+					foe.take_hit(bolt.damage)
+					if bolt.spent or bolt.pierce == 0 or state != "play":
 						bolt.spent = true
 						break
+					bolt.pierce -= 1
 		# Room-clear callbacks can already have removed and queued this bolt.
 		if bolt.spent and bolts.has(bolt):
 			bolts.erase(bolt)
@@ -416,6 +458,21 @@ func _step_bolts(delta: float) -> void:
 
 func _bolt_near(point: Vector2, from: Vector2, to: Vector2, radius: float) -> bool:
 	return Geometry2D.get_closest_point_to_segment(point, from, to).distance_to(point) < radius
+
+
+func _bolt_contact_distance(
+	point: Vector2, from: Vector2, to: Vector2, radius: float
+) -> float:
+	var segment := to - from
+	var segment_length := segment.length()
+	if segment_length == 0.0:
+		return 0.0
+	var direction := segment / segment_length
+	var offset := point - from
+	var along := offset.dot(direction)
+	var perpendicular_squared := offset.length_squared() - along * along
+	var half_chord := sqrt(maxf(0.0, radius * radius - perpendicular_squared))
+	return maxf(0.0, along - half_chord)
 
 
 func _announce(text: String, duration: float) -> void:
