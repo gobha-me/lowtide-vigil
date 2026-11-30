@@ -55,10 +55,14 @@ func after_each() -> void:
 	_saved_actions.clear()
 
 
-func _signatures(action: String) -> Array[String]:
+func _assert_bindings(action: String) -> void:
+	var default_key_device := InputEventKey.new().device
+	var default_mouse_device := InputEventMouseButton.new().device
 	var signatures: Array[String] = []
 	for event: InputEvent in InputMap.action_get_events(action):
 		if event is InputEventKey:
+			assert_eq(event.location, KEY_LOCATION_UNSPECIFIED, "restricted key location: " + action)
+			assert_eq(event.device, default_key_device, "wrong keyboard device: " + action)
 			var modifiers: int = event.get_modifiers_mask()
 			signatures.append("key:%d:%d:%d" % [event.physical_keycode, event.keycode, modifiers])
 		elif event is InputEventJoypadMotion:
@@ -66,11 +70,14 @@ func _signatures(action: String) -> Array[String]:
 		elif event is InputEventJoypadButton:
 			signatures.append("button:%d:%d" % [event.button_index, event.device])
 		elif event is InputEventMouseButton:
+			assert_eq(event.device, default_mouse_device, "wrong mouse device: " + action)
 			signatures.append("mouse:%d:%d" % [event.button_index, event.get_modifiers_mask()])
 		else:
 			signatures.append("unexpected:" + event.get_class())
 	signatures.sort()
-	return signatures
+	var expected: Array = BINDINGS[action].duplicate()
+	expected.sort()
+	assert_eq(signatures, expected, "missing, extra, or wrong binding for " + action)
 
 
 func test_managed_action_has_exact_bindings_and_deadzone(action = use_parameters(BINDINGS.keys())):
@@ -78,6 +85,4 @@ func test_managed_action_has_exact_bindings_and_deadzone(action = use_parameters
 	if not InputMap.has_action(action):
 		return
 	assert_almost_eq(InputMap.action_get_deadzone(action), 0.22, 0.0001, action)
-	var expected: Array = BINDINGS[action].duplicate()
-	expected.sort()
-	assert_eq(_signatures(action), expected, "missing, extra, or wrong binding for " + action)
+	_assert_bindings(action)
