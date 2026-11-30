@@ -174,6 +174,56 @@ func test_zero_slider_volume_silences_master_even_when_mute_is_off() -> void:
 	_assert_master(0.42, false)
 
 
+func test_loaded_audio_settings_validate_types_and_clamp_numeric_volume() -> void:
+	if not _settings_isolated:
+		return
+	var config := ConfigFile.new()
+	config.set_value("audio", "master_volume", 4.0)
+	config.set_value("audio", "muted", true)
+	assert_eq(config.save(SETTINGS_PATH), OK)
+	var clamped_game := _game()
+	_assert_master(1.0, true)
+	assert_eq(clamped_game.audio.master_volume, 1.0)
+	clamped_game.queue_free()
+	await clamped_game.tree_exited
+
+	# Wrong types must not be coerced into seemingly valid settings.
+	config = ConfigFile.new()
+	config.set_value("audio", "master_volume", "0.25")
+	config.set_value("audio", "muted", "false")
+	assert_eq(config.save(SETTINGS_PATH), OK)
+	AudioServer.set_bus_volume_db(_master_bus, 0.0)
+	AudioServer.set_bus_mute(_master_bus, true)
+	var defaults_game := _game()
+	assert_eq(defaults_game.audio.master_volume, 0.85)
+	assert_false(defaults_game.audio.muted)
+	_assert_master(0.85, false)
+
+
+func test_loaded_integer_volume_is_clamped_and_zero_mutes_master() -> void:
+	if not _settings_isolated:
+		return
+	var config := ConfigFile.new()
+	config.set_value("audio", "master_volume", -3)
+	config.set_value("audio", "muted", false)
+	assert_eq(config.save(SETTINGS_PATH), OK)
+	var game := _game()
+	assert_eq(game.audio.master_volume, 0.0)
+	_assert_master(0.0, true)
+
+
+func test_unknown_or_empty_cue_requests_do_not_start_players_or_emit_signal() -> void:
+	if not _settings_isolated:
+		return
+	var game := _game()
+	_watch_cues(game)
+	game.audio.play_cue(&"not_a_cue")
+	game.audio.play_cue(&"")
+	assert_eq(_cues, [])
+	for player: AudioStreamPlayer in game.audio.voices:
+		assert_false(player.playing, "invalid cues must not consume a voice")
+
+
 func test_title_confirm_pause_and_resume_play_cues() -> void:
 	if not _settings_isolated:
 		return
