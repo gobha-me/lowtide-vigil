@@ -107,9 +107,11 @@ func add_audio_controls(audio: VigilAudio) -> void:
 	mute_button.pressed.connect(audio.toggle_mute)
 	mute_button.pressed.connect(func(): confirmed.emit())
 	row.add_child(mute_button)
+	# Keep a D-pad route to Mute even though Left/Right on the slider adjust volume.
+	volume_slider.focus_neighbor_bottom = volume_slider.get_path_to(mute_button)
+	mute_button.focus_neighbor_top = mute_button.get_path_to(volume_slider)
 	refresh_audio_controls(audio)
 	volume_slider.value_changed.connect(func(value: float): audio.set_master_volume(value / 100.0))
-	volume_slider.grab_focus()
 
 
 func refresh_audio_controls(audio: VigilAudio) -> void:

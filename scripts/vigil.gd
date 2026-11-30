@@ -155,7 +155,9 @@ func _show_controls() -> void:
 		)
 	)
 	ui.add_audio_controls(audio)
-	ui.add_button("BACK TO THE SHORE", _show_title)
+	var back_button := ui.add_button("BACK TO THE SHORE", _show_title)
+	# Opening Controls must preserve the keyboard Enter-to-return path.
+	back_button.grab_focus()
 
 
 func _start_run() -> void:
