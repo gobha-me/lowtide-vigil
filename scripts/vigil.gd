@@ -366,7 +366,9 @@ func _refresh_shop() -> void:
 
 
 func _buy_kindle(kindle: Dictionary) -> void:
-	if embers < 18 or shop_bought or not _can_take_kindle(kindle):
+	if embers < 18 or shop_bought:
+		return
+	if not _can_take_kindle(kindle):
 		return
 	embers -= 18
 	shop_bought = true
@@ -417,17 +419,37 @@ func _step_bolts(delta: float) -> void:
 					keeper.hurt()
 					bolt.spent = true
 			else:
+				var contacts: Array[Dictionary] = []
 				for foe: VigilFoe in foes.duplicate():
 					var foe_id := foe.get_instance_id()
 					if foe.dead or foe_id in bolt.hit_foe_ids:
 						continue
 					if _bolt_near(foe.position, previous, bolt.position, foe.radius + 5):
-						bolt.hit_foe_ids.append(foe_id)
-						foe.take_hit(bolt.damage)
-						if bolt.spent or bolt.pierce == 0 or state != "play":
-							bolt.spent = true
-							break
-						bolt.pierce -= 1
+						contacts.append(
+							{
+								"foe": foe,
+								"distance": _bolt_contact_distance(
+									foe.position, previous, bolt.position, foe.radius + 5
+								)
+							}
+						)
+				contacts.sort_custom(
+					func(a: Dictionary, b: Dictionary) -> bool:
+						return float(a.distance) < float(b.distance)
+				)
+				for contact: Dictionary in contacts:
+					var foe: VigilFoe = contact.foe
+					if foe.dead:
+						continue
+					var foe_id := foe.get_instance_id()
+					if foe_id in bolt.hit_foe_ids:
+						continue
+					bolt.hit_foe_ids.append(foe_id)
+					foe.take_hit(bolt.damage)
+					if bolt.spent or bolt.pierce == 0 or state != "play":
+						bolt.spent = true
+						break
+					bolt.pierce -= 1
 		# Room-clear callbacks can already have removed and queued this bolt.
 		if bolt.spent and bolts.has(bolt):
 			bolts.erase(bolt)
@@ -436,6 +458,21 @@ func _step_bolts(delta: float) -> void:
 
 func _bolt_near(point: Vector2, from: Vector2, to: Vector2, radius: float) -> bool:
 	return Geometry2D.get_closest_point_to_segment(point, from, to).distance_to(point) < radius
+
+
+func _bolt_contact_distance(
+	point: Vector2, from: Vector2, to: Vector2, radius: float
+) -> float:
+	var segment := to - from
+	var segment_length := segment.length()
+	if segment_length == 0.0:
+		return 0.0
+	var direction := segment / segment_length
+	var offset := point - from
+	var along := offset.dot(direction)
+	var perpendicular_squared := offset.length_squared() - along * along
+	var half_chord := sqrt(maxf(0.0, radius * radius - perpendicular_squared))
+	return maxf(0.0, along - half_chord)
 
 
 func _announce(text: String, duration: float) -> void:
