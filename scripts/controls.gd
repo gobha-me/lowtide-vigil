@@ -26,6 +26,7 @@ static func configure() -> void:
 	bind_button("dash", JOY_BUTTON_A)
 	bind_button("dash", JOY_BUTTON_RIGHT_SHOULDER)
 	bind_button("pause_run", JOY_BUTTON_START)
+	bind_button("ui_accept", JOY_BUTTON_A)
 	var mouse := InputEventMouseButton.new()
 	mouse.button_index = MOUSE_BUTTON_RIGHT
 	InputMap.action_add_event("dash", mouse)
