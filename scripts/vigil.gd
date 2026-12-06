@@ -14,7 +14,7 @@ const KINDLES := [
 	{"name": "Phoenix Ash", "description": "Relight three missing flames.", "effect": "heal"},
 	{
 		"name": "Long Burn",
-		"description": "Bolts fly 22% faster and last 12% longer.",
+		"description": "Bolts fly 22% faster; lifetime cap +12% (wall-limited).",
 		"effect": "long"
 	},
 ]
