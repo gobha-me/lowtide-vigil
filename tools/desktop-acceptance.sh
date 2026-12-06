@@ -15,7 +15,8 @@ if [[ ! -x "$binary" || ! -s "$pack" || ! -f "$driver" ]]; then
 	exit 1
 fi
 
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/lowtide-desktop.XXXXXX")
+tmp_base=$(realpath -m -- "${TMPDIR:-/tmp}")
+scratch=$(mktemp -d "$tmp_base/lowtide-desktop.XXXXXX")
 echo "desktop-acceptance: evidence $scratch"
 cp -- "$binary" "$scratch/lowtide-vigil.x86_64"
 cp -- "$pack" "$scratch/lowtide-vigil.pck"
@@ -33,10 +34,21 @@ cd "$scratch"
 
 run_export() {
 	local log="$1"
+	local display_backend="$2"
+	shift
 	shift
 	local result=0
-	timeout --signal=TERM --kill-after=5s 60s ./lowtide-vigil.x86_64 \
-		--headless --fixed-fps 60 "$@" >"$log" 2>&1 || result=$?
+	if [[ "$display_backend" == "xvfb" ]]; then
+		if ! command -v xvfb-run >/dev/null 2>&1; then
+			echo "desktop-acceptance: xvfb-run is required for window-mode evidence" >&2
+			return 1
+		fi
+		xvfb-run -a timeout --signal=TERM --kill-after=5s 60s ./lowtide-vigil.x86_64 \
+			--fixed-fps 60 "$@" >"$log" 2>&1 || result=$?
+	else
+		timeout --signal=TERM --kill-after=5s 60s ./lowtide-vigil.x86_64 \
+			--headless --fixed-fps 60 "$@" >"$log" 2>&1 || result=$?
+	fi
 	cat "$log"
 	if ((result != 0)); then
 		echo "desktop-acceptance: exported process failed ($result); see $log" >&2
@@ -49,7 +61,7 @@ run_export() {
 }
 
 # Check ordinary boot before installing the external evidence autoload in this copy.
-run_export startup.log --quit-after 120
+run_export startup.log headless --quit-after 120
 python3 - "$driver" <<'PY'
 import json
 import sys
@@ -59,7 +71,7 @@ Path("override.cfg").write_text(
     "[autoload]\nDesktopAcceptance=" + json.dumps("*" + sys.argv[1]) + "\n"
 )
 PY
-run_export acceptance.log --quit-after 3000
+run_export acceptance.log xvfb --quit-after 3000
 markers=(
 	'DESKTOP ACCEPTANCE: F11 press/echo/release 1'
 	'DESKTOP ACCEPTANCE: F11 press/echo/release 2'

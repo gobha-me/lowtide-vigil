@@ -68,6 +68,9 @@ func _menus(joypad: bool) -> bool:
 	await _navigate(joypad)
 	if not _focus("RESTART"):
 		return false
+	# Make Resume observably different from Restart before activating the button.
+	game.keeper.hp = 4
+	game.embers = 1
 	await _accept(joypad)
 	if not _fresh():
 		return false
@@ -107,7 +110,6 @@ func _menus(joypad: bool) -> bool:
 
 func _fullscreen() -> bool:
 	var viewport := game.get_viewport()
-	var headless := DisplayServer.get_name() == "headless"
 	var original := DisplayServer.window_get_mode()
 	for index in 2:
 		var before := DisplayServer.window_get_mode()
@@ -121,7 +123,7 @@ func _fullscreen() -> bool:
 		var expected := DisplayServer.WINDOW_MODE_FULLSCREEN
 		if before == DisplayServer.WINDOW_MODE_FULLSCREEN:
 			expected = DisplayServer.WINDOW_MODE_WINDOWED
-		if not headless and after != expected:
+		if after != expected:
 			return _fail("F11 did not change the window mode")
 		event.echo = true
 		viewport.push_input(event, true)
@@ -133,10 +135,8 @@ func _fullscreen() -> bool:
 		if viewport.is_input_handled() or DisplayServer.window_get_mode() != after:
 			return _fail("F11 release was accepted")
 		print("DESKTOP ACCEPTANCE: F11 press/echo/release %d" % (index + 1))
-	if not headless and DisplayServer.window_get_mode() != original:
+	if DisplayServer.window_get_mode() != original:
 		return _fail("two F11 presses did not restore the window mode")
-	if headless:
-		print("DESKTOP ACCEPTANCE: headless window-mode transitions unverified")
 	return true
 
 
