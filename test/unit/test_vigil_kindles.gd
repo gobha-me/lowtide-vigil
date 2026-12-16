@@ -35,12 +35,17 @@ func test_first_twin_wick_fires_two_diverging_bolts_without_damage_bonus() -> vo
 	game.keeper.step(0.0)
 	assert_signal_emit_count(game.keeper, "fired", 2)
 	var origin: Vector2 = game.keeper.position + Vector2(22, 0)
-	assert_signal_emitted_with_parameters(
-		game.keeper, "fired", [origin, Vector2.RIGHT.rotated(-0.10)], 0
-	)
-	assert_signal_emitted_with_parameters(
-		game.keeper, "fired", [origin, Vector2.RIGHT.rotated(0.10)], 1
-	)
+	# GUT indexes the recorded array directly. Report a missing shot as
+	# an assertion failure without asking the watcher for an absent entry.
+	var shots: int = get_signal_emit_count(game.keeper, "fired")
+	for i in range(2):
+		if i >= shots:
+			fail_test("missing Twin Wick shot %d" % (i + 1))
+		else:
+			var angle := -0.10 if i == 0 else 0.10
+			assert_signal_emitted_with_parameters(
+				game.keeper, "fired", [origin, Vector2.RIGHT.rotated(angle)], i
+			)
 	assert_eq(game.bolts.size(), 2, "the scene receives both real keeper emissions")
 	game.keeper.step(0.0)
 	assert_signal_emit_count(game.keeper, "fired", 2, "cooldown prevents a second pair")
