@@ -428,7 +428,8 @@ func _step_bolts(delta: float) -> void:
 						contacts.append(
 							{
 								"foe": foe,
-								"distance": _bolt_contact_distance(
+								"distance":
+								_bolt_contact_distance(
 									foe.position, previous, bolt.position, foe.radius + 5
 								)
 							}
@@ -460,9 +461,7 @@ func _bolt_near(point: Vector2, from: Vector2, to: Vector2, radius: float) -> bo
 	return Geometry2D.get_closest_point_to_segment(point, from, to).distance_to(point) < radius
 
 
-func _bolt_contact_distance(
-	point: Vector2, from: Vector2, to: Vector2, radius: float
-) -> float:
+func _bolt_contact_distance(point: Vector2, from: Vector2, to: Vector2, radius: float) -> float:
 	var segment := to - from
 	var segment_length := segment.length()
 	if segment_length == 0.0:
