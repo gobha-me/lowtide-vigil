@@ -1,51 +1,111 @@
 #!/usr/bin/env bash
 # Apply each planted mutant to a temp copy, run the unit tests, and fail if any survive.
-# The real tree is never changed: everything happens under one mktemp directory.
+# Only --manifest or MUTANT_MANIFEST persists a report outside the temporary run.
+# Shards are zero-based: original catalog index modulo --shards selects --shard.
+# With no options, run the entire catalog as shard 0 of 1.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-prefix="${TMPDIR:-/tmp}/lowtide-mutants."
-dir=$(mktemp -d "${prefix}XXXXXX")
-cleanup() {
-	if [[ "$dir" == "$prefix"* && -d "$dir" ]]; then
-		python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$dir"
+shard="${MUTANT_SHARD-0}"
+shards="${MUTANT_SHARDS-1}"
+manifest="${MUTANT_MANIFEST:-}"
+while (($#)); do
+	case "$1" in
+		--shard|--shards|--manifest)
+			(($# >= 2)) || { echo "planted-mutants: $1 requires a value" >&2; exit 2; }
+			case "$1" in
+				--shard) shard="$2" ;;
+				--shards) shards="$2" ;;
+				--manifest) manifest="$2" ;;
+			esac
+			shift 2
+			;;
+		-h|--help)
+			echo "usage: $0 [--shard K --shards N] [--manifest PATH]"
+			echo "K is zero-based; defaults: MUTANT_SHARD=0 MUTANT_SHARDS=1."
+			exit 0
+			;;
+		*) echo "planted-mutants: unknown option $1" >&2; exit 2 ;;
+	esac
+done
+# Bound arithmetic and reject signs, expressions and shell octal interpretation.
+for number in "$shard" "$shards"; do
+	if [[ ! "$number" =~ ^[0-9]{1,9}$ ]]; then
+		echo "planted-mutants: shard values must be nonnegative decimal integers (at most 9 digits)" >&2
+		exit 2
 	fi
-}
-trap cleanup EXIT
-
-copy="$dir/repo"
-mkdir "$copy"
-# Tracked files plus the (possibly not yet committed) test files.
-{
-	git ls-files -z
-	git ls-files -z --others --exclude-standard -- test
-} | tar --null -T - -cf - | tar -xf - -C "$copy"
-
-godot --headless --path "$copy" --import >"$dir/import.log" 2>&1 || {
-	cat "$dir/import.log"
-	echo "planted-mutants: import of the temp copy failed" >&2
-	exit 1
-}
-
-# Same flags and post-run hook as CI, over the unit tests only.
-run_gut() {
-	godot --headless --path "$copy" --script addons/gut/gut_cmdln.gd \
-		-gconfig= -gdir=res://test/unit -ginclude_subdirs -gprefix=test_ -gsuffix=.gd \
-		-gpost_run_script=res://tools/gut-ci-post-run.gd \
-		-gexit -gignore_pause -gdisable_colors >"$1" 2>&1
-}
-
-gut_passed() {
-	local log="$1"
-	run_gut "$log" || return 1
-	grep -Fxq 'GUT CI: passed' "$log"
-}
-
-if ! gut_passed "$dir/baseline.log"; then
-	cat "$dir/baseline.log"
-	echo "planted-mutants: baseline red: the unmutated copy does not pass" >&2
-	exit 1
+done
+shard=$((10#$shard))
+shards=$((10#$shards))
+if ((shards < 1 || shard >= shards)); then
+	echo "planted-mutants: require 0 <= shard < shards and shards >= 1" >&2
+	exit 2
 fi
+
+clock_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
+started=$(clock_ns)
+active_name=""
+active_index=""
+active_started=""
+manifest_ready=0
+
+# Replace atomically after every event: cancellation can never leave a complete
+# manifest from an earlier attempt, or truncate the last recorded result.
+manifest_update() {
+	python3 - "$manifest" "$started" "$shard" "$shards" "$@" <<'MANIFEST_PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+path = Path(sys.argv[1])
+started, shard, shards = map(int, sys.argv[2:5])
+event, *args = sys.argv[5:]
+now = time.monotonic_ns()
+if event == "init":
+    catalog = args
+    data = {
+        "schema_version": 1, "shard": shard, "shards": shards,
+        "catalog_sha256": hashlib.sha256(("\n".join(catalog) + "\n").encode()).hexdigest(),
+        "run_id": os.environ.get("MUTANT_RUN_ID"),
+        "complete": False,
+        "baseline": {"outcome": "pending", "duration_seconds": None},
+        "mutants": [],
+    }
+else:
+    data = json.loads(path.read_text())
+    if event == "baseline":
+        outcome, began = args
+        data["baseline"] = {"outcome": outcome, "duration_seconds": (now - int(began)) / 1e9}
+        print(f"BASELINE shard={shard}/{shards} outcome={outcome} "
+              f"duration_seconds={data['baseline']['duration_seconds']:.6f}", flush=True)
+    elif event == "mutant":
+        name, index, outcome, began = args
+        result = {"name": name, "index": int(index), "shard": shard,
+                  "outcome": outcome, "duration_seconds": (now - int(began)) / 1e9}
+        data["mutants"].append(result)
+        print(f"MUTANT name={name} index={index} shard={shard}/{shards} "
+              f"outcome={outcome} duration_seconds={result['duration_seconds']:.6f}", flush=True)
+    elif event == "complete":
+        data["complete"] = True
+    elif event != "exit":
+        raise ValueError(f"unknown manifest event: {event}")
+data["duration_seconds"] = (now - started) / 1e9
+path.parent.mkdir(parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+try:
+    with os.fdopen(fd, "w") as stream:
+        json.dump(data, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+MANIFEST_PY
+}
 
 # name|file|anchor|replacement (each anchor must occur exactly once in its file)
 # PCK virtual directories expose hidden entries regardless of include_hidden;
@@ -108,11 +168,145 @@ mutants=(
 	'browser-resume-start-gate|web/lowtide-vigil.html|resume();PAD.startPrev=st;|resume();if(G.state!=="play")PAD.startPrev=st;'
 )
 
+if ((shards > ${#mutants[@]})); then
+	echo "planted-mutants: shard count exceeds catalog size" >&2
+	exit 2
+fi
+
+prefix="${TMPDIR:-/tmp}/lowtide-mutants."
+dir=""
+cleanup() {
+	local status=$?
+	trap - EXIT
+	if ((manifest_ready)); then
+		if [[ -n "$active_name" ]]; then
+			manifest_update mutant "$active_name" "$active_index" error "$active_started" || status=1
+		fi
+		manifest_update exit || status=1
+	fi
+	if [[ "$dir" == "$prefix"* && -d "$dir" ]]; then
+		python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$dir" || status=1
+	fi
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Invalidate an explicit report even if creating scratch fails.
+if [[ -n "$manifest" ]]; then
+	manifest_update init "${mutants[@]}"
+fi
+dir=$(mktemp -d "${prefix}XXXXXX")
+if [[ -z "$manifest" ]]; then
+	manifest="$dir/manifest.json"
+	manifest_update init "${mutants[@]}"
+fi
+manifest_ready=1
+echo "planted-mutants: shard=$shard/$shards manifest=$manifest"
+
+copy="$dir/repo"
+mkdir "$copy"
+# Tracked files plus the (possibly not yet committed) tests and checker.
+{
+	git ls-files -z
+	git ls-files -z --others --exclude-standard -- test tools/check-mutant-shards.py
+} | tar --null -T - -cf - | tar -xf - -C "$copy"
+
+# Every shard imports and runs its own entire unmutated unit baseline.
+baseline_started=$(clock_ns)
+if ! godot --headless --path "$copy" --import >"$dir/import.log" 2>&1 ||
+	grep -Eq '^(SCRIPT )?ERROR:' "$dir/import.log"; then
+	manifest_update baseline error "$baseline_started"
+	cat "$dir/import.log"
+	echo "planted-mutants: import of the temp copy failed" >&2
+	exit 1
+fi
+
+# Same flags and post-run hook as CI, over the unit tests only.
+run_gut() {
+	local status=0
+	godot --headless --path "$copy" --script addons/gut/gut_cmdln.gd \
+		-gconfig= -gdir=res://test/unit -ginclude_subdirs -gprefix=test_ -gsuffix=.gd \
+		-gpost_run_script=res://tools/gut-ci-post-run.gd \
+		-gexit -gignore_pause -gdisable_colors >"$1" 2>&1 || status=$?
+
+	# A crash, missing hook, or engine error is never evidence of a kill.
+	outcome=$(python3 - "$status" "$1" <<'GUT_PY'
+import re
+import sys
+
+
+def has_failed_tests(record):
+    # summary.gd get_totals() prints a flat Dictionary. Only a key can
+    # have a StringName prefix. Values are nonnegative Godot int counters.
+    counters = {
+        "failing", "failing_tests", "passing", "passing_tests", "pending", "risky",
+        "scripts", "tests", "deprecated", "errors", "warnings", "orphans",
+    }
+    if not (record.startswith("{") and record.endswith("}")):
+        return False
+    totals = {}
+    for field in record[1:-1].split(","):
+        match = re.fullmatch(r'[ \t]*&?"([a-z_]+)"[ \t]*:[ \t]*(0|[1-9][0-9]{0,18})[ \t]*', field)
+        if not match:
+            return False
+        name, digits = match.groups()
+        value = int(digits)
+        if name in totals or value > 2**63 - 1:
+            return False
+        totals[name] = value
+    if totals.keys() != counters:
+        return False
+
+    # With no pending or risky tests, each test that ran passed or failed.
+    # Each requires at least one corresponding assertion (collected_test.gd).
+    return (
+        all(totals[key] == 0 for key in ("errors", "pending", "risky", "orphans"))
+        and totals["scripts"] > 0
+        and 0 < totals["failing_tests"] <= totals["failing"]
+        and totals["passing_tests"] <= totals["passing"]
+        and totals["passing_tests"] + totals["failing_tests"] == totals["tests"]
+    )
+
+
+status = int(sys.argv[1])
+with open(sys.argv[2]) as stream:
+    lines = stream.read().splitlines()
+markers = [line for line in lines if line.startswith("GUT CI:")]
+result = "error"
+if not any(line.startswith(("ERROR:", "SCRIPT ERROR:")) for line in lines):
+    if status == 0 and markers == ["GUT CI: passed"]:
+        result = "passed"
+    prefix = "GUT CI: failed: "
+    if status == 1 and len(markers) == 1 and markers[0].startswith(prefix):
+        if has_failed_tests(markers[0][len(prefix):]):
+            result = "killed"
+print(result)
+GUT_PY
+	)
+}
+
+run_gut "$dir/baseline.log"
+if [[ "$outcome" != passed ]]; then
+	manifest_update baseline failed "$baseline_started"
+	cat "$dir/baseline.log"
+	echo "planted-mutants: baseline red: the unmutated copy does not pass" >&2
+	exit 1
+fi
+manifest_update baseline passed "$baseline_started"
+
 results=()
 survivors=()
 killed=0
-for mutant in "${mutants[@]}"; do
+selected=0
+for index in "${!mutants[@]}"; do
+	((index % shards == shard)) || continue
+	mutant="${mutants[$index]}"
 	IFS='|' read -r name file anchor replacement <<<"$mutant"
+	active_name="$name"
+	active_index="$index"
+	active_started=$(clock_ns)
+	selected=$((selected + 1))
 	target="$copy/$file"
 	# Read verbatim, keeping trailing newlines.
 	content="$(
@@ -128,19 +322,28 @@ for mutant in "${mutants[@]}"; do
 	before="${content%%"$anchor"*}"
 	cp "$target" "$dir/original"
 	printf '%s' "$before$replacement$rest" >"$target"
-	if gut_passed "$dir/$name.log"; then
+	run_gut "$dir/$name.log"
+	if [[ "$outcome" == passed ]]; then
 		results+=("SURVIVED $name")
 		survivors+=("$name")
-	else
+		outcome=survived
+	elif [[ "$outcome" == killed ]]; then
 		results+=("KILLED $name")
 		killed=$((killed + 1))
+	else
+		tail -80 "$dir/$name.log" >&2
+		echo "planted-mutants: invalid GUT result for $name" >&2
+		exit 1
 	fi
 	cp "$dir/original" "$target"
+	manifest_update mutant "$name" "$index" "$outcome" "$active_started"
+	active_name=""
 done
 
+manifest_update complete
 printf '%s\n' "${results[@]}"
 echo "survivors: ${survivors[*]:-}"
-echo "totals: ${#mutants[@]} mutants, $killed killed, ${#survivors[@]} survived"
+echo "totals: $selected mutants, $killed killed, ${#survivors[@]} survived (shard $shard/$shards)"
 if ((${#survivors[@]} > 0)); then
 	exit 1
 fi

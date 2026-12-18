@@ -90,10 +90,19 @@ jobs:
         if: always()
         run: python3 -c 'import os,shutil; shutil.rmtree(os.environ["TMPDIR"], ignore_errors=True)'
 
-  planted-mutants:
-    name: planted mutants
+  mutant-shards:
+    name: planted mutants (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Own job and deadline: the 55-case mutant run no longer fits the ci job's 10-minute cap.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    # Each matrix child sets only its own key. Completion order does not matter.
+    outputs:
+      shard_0: ${{ steps.mutants.outputs.shard_0 }}
+      shard_1: ${{ steps.mutants.outputs.shard_1 }}
+      shard_2: ${{ steps.mutants.outputs.shard_2 }}
+      shard_3: ${{ steps.mutants.outputs.shard_3 }}
     timeout-minutes: 15
     defaults:
       run:
@@ -115,7 +124,44 @@ jobs:
       # Contract: tools/planted-mutants.sh must apply each planted mutant, run GUT,
       # list surviving mutants by name, and exit non-zero if any survive.
       - name: Check planted mutants
-        run: bash tools/planted-mutants.sh
+        id: mutants
+        env:
+          MUTANT_SHARD: ${{ matrix.shard }}
+          MUTANT_SHARDS: ${{ strategy.job-total }}
+          MUTANT_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          report="$TMPDIR/manifest.json"
+          bash tools/planted-mutants.sh --shard "$MUTANT_SHARD" --shards "$MUTANT_SHARDS" --manifest "$report"
+          compact=$(tr -d '\n' < "$report")
+          echo "shard_${MUTANT_SHARD}=$compact" >> "$GITHUB_OUTPUT"
       - name: Remove scratch directory
         if: always()
         run: python3 -c 'import os,shutil; shutil.rmtree(os.environ["TMPDIR"], ignore_errors=True)'
+
+  planted-mutants:
+    name: planted mutants
+    needs: mutant-shards
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require successful shards
+        env:
+          RESULT: ${{ needs.mutant-shards.result }}
+        run: test "$RESULT" = success
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Verify complete mutant coverage
+        shell: bash
+        env:
+          MUTANT_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          SHARD_0: ${{ needs.mutant-shards.outputs.shard_0 }}
+          SHARD_1: ${{ needs.mutant-shards.outputs.shard_1 }}
+          SHARD_2: ${{ needs.mutant-shards.outputs.shard_2 }}
+          SHARD_3: ${{ needs.mutant-shards.outputs.shard_3 }}
+        run: |
+          set -euo pipefail
+          python3 tools/check-mutant-shards.py --shards 4 \
+            <(echo "$SHARD_0") <(echo "$SHARD_1") <(echo "$SHARD_2") <(echo "$SHARD_3")
