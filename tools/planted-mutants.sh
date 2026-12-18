@@ -232,14 +232,41 @@ run_gut() {
 
 	# A crash, missing hook, or engine error is never evidence of a kill.
 	outcome=$(python3 - "$status" "$1" <<'GUT_PY'
-import json
+import re
 import sys
 
-def unique_counters(pairs):
-    totals = dict(pairs)
-    if len(totals) != len(pairs):
-        raise ValueError("duplicate GUT counter")
-    return totals
+
+def has_failed_tests(record):
+    # summary.gd get_totals() prints a flat Dictionary. Only a key can
+    # have a StringName prefix. Values are nonnegative Godot int counters.
+    counters = {
+        "failing", "failing_tests", "passing", "passing_tests", "pending", "risky",
+        "scripts", "tests", "deprecated", "errors", "warnings", "orphans",
+    }
+    if not (record.startswith("{") and record.endswith("}")):
+        return False
+    totals = {}
+    for field in record[1:-1].split(","):
+        match = re.fullmatch(r'[ \t]*&?"([a-z_]+)"[ \t]*:[ \t]*(0|[1-9][0-9]{0,18})[ \t]*', field)
+        if not match:
+            return False
+        name, digits = match.groups()
+        value = int(digits)
+        if name in totals or value > 2**63 - 1:
+            return False
+        totals[name] = value
+    if totals.keys() != counters:
+        return False
+
+    # With no pending or risky tests, each test that ran passed or failed.
+    # Each requires at least one corresponding assertion (collected_test.gd).
+    return (
+        all(totals[key] == 0 for key in ("errors", "pending", "risky", "orphans"))
+        and totals["scripts"] > 0
+        and 0 < totals["failing_tests"] <= totals["failing"]
+        and totals["passing_tests"] <= totals["passing"]
+        and totals["passing_tests"] + totals["failing_tests"] == totals["tests"]
+    )
 
 
 status = int(sys.argv[1])
@@ -252,18 +279,7 @@ if not any(line.startswith(("ERROR:", "SCRIPT ERROR:")) for line in lines):
         result = "passed"
     prefix = "GUT CI: failed: "
     if status == 1 and len(markers) == 1 and markers[0].startswith(prefix):
-        # Godot prints StringName dictionary keys as &"key".
-        try:
-            record = markers[0][len(prefix):].replace('&"', '"')
-            totals = json.loads(record, object_pairs_hook=unique_counters)
-        except ValueError:
-            totals = None
-        if (
-            isinstance(totals, dict)
-            and all(type(value) is int for value in totals.values())
-            and 0 < totals.get("failing_tests", 0) <= totals.get("tests", 0)
-            and all(totals.get(key) == 0 for key in ("errors", "pending", "risky", "orphans"))
-        ):
+        if has_failed_tests(markers[0][len(prefix):]):
             result = "killed"
 print(result)
 GUT_PY

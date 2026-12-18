@@ -79,9 +79,13 @@ class MutantShardCheckerTests(unittest.TestCase):
         return folder
 
     def run_checker(self, *arguments):
+        # These local manifests omit run_id. Workflow tests bind their own attempt.
+        env = os.environ.copy()
+        env.pop("MUTANT_RUN_ID", None)
         return subprocess.run(
             [sys.executable, str(CHECKER), *map(str, arguments)],
             cwd=SOURCE_ROOT,
+            env=env,
             capture_output=True,
             text=True,
             timeout=10,

@@ -22,6 +22,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(os.environ.get("MUTANT_TEST_ROOT", Path(__file__).resolve().parents[2]))
+# Captured from keeper-light-scale with the vendored GUT and strict hook.
+FAILURE = (
+    'GUT CI: failed: { &"failing": 2, &"failing_tests": 1, &"passing": 1369, '
+    '&"passing_tests": 79, &"pending": 0, &"risky": 0, &"scripts": 14, &"tests": 80, '
+    '&"deprecated": 0, &"errors": 0, &"warnings": 0, &"orphans": 0 }'
+)
 ENGINE = r"""#!/usr/bin/env python3
 import json, os, signal, sys, time
 from pathlib import Path
@@ -38,6 +44,9 @@ if "--import" in sys.argv:
     sys.exit(9 if mode == "import_error" else 0)
 gut = sum("--script" in args for args in calls)
 if gut == 1:
+    if mode == "failed_baseline":
+        print(os.environ["PROTOCOL_MARKER"])
+        sys.exit(1)
     if mode == "missing_baseline":
         sys.exit(0)
     if mode == "dirty_baseline":
@@ -71,7 +80,13 @@ if mode == "bad_status":
 if mode == "broken_hook":
     print("GUT CI: failed: {")
     sys.exit(1)
-totals = dict(tests=1, failing_tests=1, errors=int(mode == "errors"), pending=0, risky=0, orphans=0)
+if mode == "marker":
+    print(os.environ["PROTOCOL_MARKER"])
+    sys.exit(1)
+totals = dict(
+    tests=1, failing_tests=1, errors=int(mode == "errors"), pending=0, risky=0, orphans=0,
+    failing=1, passing=0, passing_tests=0, scripts=1, deprecated=0, warnings=0,
+)
 fields = [f'&"{k}": {v}' for k, v in totals.items()]
 if mode == "duplicate_errors":
     fields.insert(2, '&"errors": 1')
@@ -333,6 +348,7 @@ class RunnerProtocolTests(RunnerFixture):
     def test_red_baseline_or_import_error_replaces_stale_success(self):
         for mode, outcome in (
             ("red_baseline", "failed"),
+            ("failed_baseline", "failed"),
             ("import_error", "error"),
             ("import_marker", "error"),
             ("dirty_baseline", "failed"),
@@ -341,7 +357,9 @@ class RunnerProtocolTests(RunnerFixture):
             with self.subTest(mode=mode):
                 self.state.unlink(missing_ok=True)
                 self.manifest.write_text('{"complete":true,"mutants":[{"name":"stale"}]}')
-                result = self.run_runner("--shard", "1", "--shards", "4", mode=mode)
+                result = self.run_runner(
+                    "--shard", "1", "--shards", "4", mode=mode, env={"PROTOCOL_MARKER": FAILURE}
+                )
                 self.assertNotEqual(result.returncode, 0)
                 data = json.loads(self.manifest.read_text())
                 self.assertIs(data["complete"], False)
@@ -374,6 +392,78 @@ class RunnerProtocolTests(RunnerFixture):
                 self.assertIs(data["complete"], False)
                 self.assertEqual([r["outcome"] for r in data["mutants"]], ["error"])
                 self.assertNotIn("KILLED", result.stdout)
+
+    def test_malformed_failure_totals_are_never_a_kill(self):
+        for marker in (
+            # Exact review cases, then single faults in the full GUT record.
+            (
+                'GUT CI: failed: { &"tests": 1, &"failing_tests": 1, &"failing": -1, '
+                '&"errors": 0, &"pending": 0, &"risky": 0, &"orphans": 0 }'
+            ),
+            (
+                'GUT CI: failed: { &"tests": 1, &"failing_tests": 1, &"failing": 1, '
+                '&"errors&": 0, &"pending": 0, &"risky": 0, &"orphans": 0 }'
+            ),
+            FAILURE.replace('"errors"', '"errors&"'),
+            FAILURE.replace('"failing": 2', '"failing": -1'),
+            FAILURE.replace('"warnings": 0', '"warnings": -1'),
+            FAILURE.replace('&"failing": 2, ', ""),
+            FAILURE.replace('&"deprecated": 0, ', ""),
+            FAILURE.replace('"warnings"', '"unknown"'),
+            FAILURE.replace("{ ", '{ "unknown": 0, '),
+            FAILURE.replace('&"errors"', '&&"errors"'),
+            FAILURE.replace('&"errors"', r'"\u0065rrors"'),
+            FAILURE.replace('"errors": 0', '"errors": -0'),
+            FAILURE.replace('"errors": 0', '"errors": 00'),
+            FAILURE.replace('"errors": 0', '"errors": false'),
+            FAILURE.replace('"failing": 2', '"failing": 2.0'),
+            FAILURE.replace('"failing": 2', '"failing": "2"'),
+            FAILURE.replace('"failing": 2', '"failing": 0'),
+            FAILURE.replace('"failing": 2', '"failing": 1')
+            .replace('"failing_tests": 1', '"failing_tests": 2')
+            .replace('"passing_tests": 79', '"passing_tests": 78'),
+            FAILURE.replace('"passing": 1369', '"passing": 78'),
+            FAILURE.replace('"passing_tests": 79', '"passing_tests": 80'),
+            FAILURE.replace('"passing_tests": 79', '"passing_tests": 78'),
+            FAILURE.replace('"scripts": 14', '"scripts": 0'),
+            FAILURE.replace('"pending": 0', '"pending": 1'),
+            FAILURE.replace('"risky": 0', '"risky": 1'),
+            FAILURE.replace('"orphans": 0', '"orphans": 1'),
+            FAILURE.replace('"warnings": 0', '"warnings": 9223372036854775808'),
+            FAILURE.replace('"failing_tests": 1', '"failing_tests": 0').replace(
+                '"passing_tests": 79', '"passing_tests": 80'
+            ),
+            FAILURE.replace('"tests": 80', '"tests": 0'),
+            FAILURE.replace(" }", ", }"),
+            FAILURE + ",",
+            FAILURE + "\n" + FAILURE,
+        ):
+            with self.subTest(marker=marker):
+                self.state.unlink(missing_ok=True)
+                result = self.run_runner(
+                    "--shard", "0", "--shards", "55", mode="marker", env={"PROTOCOL_MARKER": marker}
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                data = json.loads(self.manifest.read_text())
+                self.assertIs(data["complete"], False)
+                self.assertEqual(data["baseline"]["outcome"], "passed")
+                self.assertEqual([r["outcome"] for r in data["mutants"]], ["error"])
+                self.assertNotIn("KILLED", result.stdout)
+
+    def test_real_failure_totals(self):
+        for marker in (
+            FAILURE,
+            FAILURE.replace("&", ""),
+            FAILURE.replace('&"errors"', '"errors"').replace('"warnings": 0', '"warnings": 1'),
+        ):
+            with self.subTest(marker=marker):
+                self.state.unlink(missing_ok=True)
+                result = self.run_runner(
+                    "--shard", "0", "--shards", "55", mode="marker", env={"PROTOCOL_MARKER": marker}
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                data = self.assert_manifest(0, 55, result.stdout)
+                self.assertEqual(data["mutants"][0]["outcome"], "killed")
 
     def test_surviving_case_fails_even_with_complete_manifest(self):
         result = self.run_runner("--shard", "0", "--shards", "55", mode="survive")
