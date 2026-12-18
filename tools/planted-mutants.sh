@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Apply each planted mutant to a temp copy, run the unit tests, and fail if any survive.
-# The real tree is never changed: everything happens under one mktemp directory.
+# Only --manifest or MUTANT_MANIFEST persists a report outside the temporary run.
 # Shards are zero-based: original catalog index modulo --shards selects --shard.
 # With no options, run the entire catalog as shard 0 of 1.
 set -euo pipefail
@@ -41,7 +41,6 @@ if ((shards < 1 || shard >= shards)); then
 	echo "planted-mutants: require 0 <= shard < shards and shards >= 1" >&2
 	exit 2
 fi
-manifest="${manifest:-$PWD/mutant-manifest-$shard-of-$shards.json}"
 
 clock_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 started=$(clock_ns)
@@ -193,10 +192,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-manifest_update init "${mutants[@]}"
+# Invalidate an explicit report even if creating scratch fails.
+if [[ -n "$manifest" ]]; then
+	manifest_update init "${mutants[@]}"
+fi
+dir=$(mktemp -d "${prefix}XXXXXX")
+if [[ -z "$manifest" ]]; then
+	manifest="$dir/manifest.json"
+	manifest_update init "${mutants[@]}"
+fi
 manifest_ready=1
 echo "planted-mutants: shard=$shard/$shards manifest=$manifest"
-dir=$(mktemp -d "${prefix}XXXXXX")
 
 copy="$dir/repo"
 mkdir "$copy"
@@ -229,6 +235,13 @@ run_gut() {
 import json
 import sys
 
+def unique_counters(pairs):
+    totals = dict(pairs)
+    if len(totals) != len(pairs):
+        raise ValueError("duplicate GUT counter")
+    return totals
+
+
 status = int(sys.argv[1])
 with open(sys.argv[2]) as stream:
     lines = stream.read().splitlines()
@@ -241,7 +254,8 @@ if not any(line.startswith(("ERROR:", "SCRIPT ERROR:")) for line in lines):
     if status == 1 and len(markers) == 1 and markers[0].startswith(prefix):
         # Godot prints StringName dictionary keys as &"key".
         try:
-            totals = json.loads(markers[0][len(prefix):].replace('&"', '"'))
+            record = markers[0][len(prefix):].replace('&"', '"')
+            totals = json.loads(record, object_pairs_hook=unique_counters)
         except ValueError:
             totals = None
         if (

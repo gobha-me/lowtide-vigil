@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -71,7 +72,12 @@ if mode == "broken_hook":
     print("GUT CI: failed: {")
     sys.exit(1)
 totals = dict(tests=1, failing_tests=1, errors=int(mode == "errors"), pending=0, risky=0, orphans=0)
-print("GUT CI: failed: { " + ", ".join(f'&"{k}": {v}' for k, v in totals.items()) + " }")
+fields = [f'&"{k}": {v}' for k, v in totals.items()]
+if mode == "duplicate_errors":
+    fields.insert(2, '&"errors": 1')
+if mode == "duplicate_tests":
+    fields.insert(0, '"tests": 1')
+print("GUT CI: failed: { " + ", ".join(fields) + " }")
 if mode == "timeout":
     sys.exit(124)
 sys.exit(1)
@@ -81,7 +87,7 @@ sys.exit(1)
 class RunnerFixture(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory(
-            prefix="runner-contract-", dir=os.environ["TMPDIR"]
+            prefix="runner-contract-", dir=os.environ.get("TMPDIR")
         )
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name)
@@ -119,6 +125,7 @@ class RunnerFixture(unittest.TestCase):
         for key in ("MUTANT_SHARD", "MUTANT_SHARDS", "MUTANT_MANIFEST"):
             self.env.pop(key, None)
         self.env.update(
+            TMPDIR=str(self.root),
             PATH=str(self.bin) + os.pathsep + self.env["PATH"],
             PROTOCOL_STATE=str(self.state),
             PROTOCOL_READY=str(self.ready),
@@ -191,6 +198,24 @@ class RunnerOptionsTests(RunnerFixture):
         self.assertFalse(self.manifest.exists())
 
 
+class RunnerTempDirectoryTests(unittest.TestCase):
+    def test_options_without_tmpdir(self):
+        env = os.environ.copy()
+        env.pop("TMPDIR", None)
+        with tempfile.TemporaryDirectory() as fallback:
+            env.update(TEMP=fallback, TMP=fallback)
+            result = subprocess.run(
+                [sys.executable, __file__, "RunnerOptionsTests", "-v"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(list(Path(fallback).iterdir()), [])
+
+
 class RunnerProtocolTests(RunnerFixture):
     def assert_manifest(self, shard, shards, output):
         manifest = json.loads(self.manifest.read_text())
@@ -228,7 +253,7 @@ class RunnerProtocolTests(RunnerFixture):
             self.assertIn("-gpost_run_script=res://tools/gut-ci-post-run.gd", args)
         return manifest
 
-    def test_two_entry_fixture_selects_only_second(self):
+    def limit_to_two_entries(self):
         # Bound even an old runner that ignores all arguments to two cases.
         runner = self.repo / "tools/planted-mutants.sh"
         source = runner.read_text()
@@ -237,6 +262,45 @@ class RunnerProtocolTests(RunnerFixture):
         runner.write_text(
             first + "mutants=(\n" + "\n".join(lines.splitlines()[:2]) + "\n)\n" + last
         )
+
+    def test_implicit_manifest_leaves_project_untouched(self):
+        self.limit_to_two_entries()
+        del self.env["MUTANT_MANIFEST"]
+        scratch = self.root / "tmp"
+        scratch.mkdir()
+        self.env["TMPDIR"] = str(scratch)
+        sentinel = self.repo / "mutant-manifest-0-of-1.json"
+        for mode in ("import_error", "killed"):
+            with self.subTest(mode=mode):
+                self.state.unlink(missing_ok=True)
+                if mode == "import_error":
+                    sentinel.write_text("keep me")
+                else:
+                    sentinel.unlink(missing_ok=True)
+                before = set(self.repo.iterdir())
+                result = self.run_runner(mode=mode)
+                if mode == "import_error":
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("import of the temp copy failed", result.stderr)
+                    self.assertEqual(sentinel.read_text(), "keep me")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("2 mutants, 2 killed, 0 survived", result.stdout)
+                self.assertEqual(set(self.repo.iterdir()), before)
+                self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_explicit_cli_manifest_records_import_failure(self):
+        output = self.root / "reports" / "cli.json"
+        result = self.run_runner("--manifest", str(output), mode="import_error")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        data = json.loads(output.read_text())
+        self.assertIs(data["complete"], False)
+        self.assertEqual(data["baseline"]["outcome"], "error")
+        self.assertEqual(data["mutants"], [])
+        self.assertFalse(self.manifest.exists())
+
+    def test_two_entry_fixture_selects_only_second(self):
+        self.limit_to_two_entries()
         result = self.run_runner("--shard", "1", "--shards", "2")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         kills = [line for line in result.stdout.splitlines() if line.startswith("KILLED ")]
@@ -295,6 +359,8 @@ class RunnerProtocolTests(RunnerFixture):
             "timeout",
             "no_hook",
             "broken_hook",
+            "duplicate_errors",
+            "duplicate_tests",
             "false_pass",
             "dirty_mutant",
             "bad_status",
@@ -303,7 +369,7 @@ class RunnerProtocolTests(RunnerFixture):
             with self.subTest(mode=mode):
                 self.state.unlink(missing_ok=True)
                 result = self.run_runner("--shard", "0", "--shards", "55", mode=mode)
-                self.assertNotEqual(result.returncode, 0)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 data = json.loads(self.manifest.read_text())
                 self.assertIs(data["complete"], False)
                 self.assertEqual([r["outcome"] for r in data["mutants"]], ["error"])
