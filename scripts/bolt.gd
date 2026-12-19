@@ -7,6 +7,8 @@ var damage := 1.0
 var hostile := false
 var lifetime := 2.4
 var spent := false
+var pierce := 0
+var hit_foe_ids: Array[int] = []
 
 
 func step(delta: float) -> void:
